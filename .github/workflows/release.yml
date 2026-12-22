@@ -1,0 +1,64 @@
+name: Release
+
+# Push a tag such as v0.1 to build the app and publish it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the app version
+        run: |
+          version="$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG doesn't match version $version in Info.plist"
+            exit 1
+          fi
+
+      - name: Install ffmpeg to bundle
+        run: brew install ffmpeg
+
+      - name: Build
+        run: ./build-app.sh
+
+      - name: Check the bundled ffmpeg without Homebrew
+        run: |
+          sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew"))' \
+            VideoCompressor.app/Contents/Helpers/ffmpeg -v error -f lavfi -i testsrc2=d=1 \
+            -c:v libx264 -crf 27 -f null -
+          sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew"))' \
+            VideoCompressor.app/Contents/Helpers/ffprobe -version
+
+      - name: Package
+        run: |
+          ditto -c -k --keepParent VideoCompressor.app "VideoCompressor-$TAG-arm64.zip"
+          min_macos="$(plutil -extract LSMinimumSystemVersion raw VideoCompressor.app/Contents/Info.plist)"
+          {
+            echo "Compresses videos in a queue, from 240p to 1080p. ffmpeg is included."
+            echo
+            echo "**Requires** a Mac with Apple Silicon and macOS $min_macos or later."
+            echo
+            echo "**Install:** unzip and move VideoCompressor to Applications. The app isn't notarized by Apple, so on first launch allow it in System Settings → Privacy & Security."
+            echo
+            echo "**Bundled software:** the app includes unmodified Homebrew builds of ffmpeg and its libraries, licensed under the GPL and other licenses (texts are in \`Contents/Resources/Licenses\`). Source code and build recipes, by version:"
+            echo
+            for formula in ffmpeg $(brew deps ffmpeg); do
+              url="$(brew info --json=v2 "$formula" | jq -r '.formulae[0].urls.stable.url')"
+              echo "- $(brew list --versions "$formula"): $url ([recipe](https://formulae.brew.sh/formula/$formula))"
+            done
+          } > notes.md
+          cat notes.md
+
+      - name: Publish
+        run: gh release create "$TAG" "VideoCompressor-$TAG-arm64.zip" --verify-tag --title "Video Compressor ${TAG#v}" --notes-file notes.md

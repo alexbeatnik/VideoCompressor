@@ -5,7 +5,8 @@ import AVKit
 struct ContentView: View {
     @StateObject private var model = VideoCompressorModel()
     @State private var isDragOver = false
-    @State private var dropPulse = false
+
+    private let rowHeight: CGFloat = 54
 
     private let accentGradient = LinearGradient(
         colors: [Color(red: 0.35, green: 0.5, blue: 1.0), Color(red: 0.6, green: 0.35, blue: 1.0)],
@@ -16,7 +17,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             dropZone
-            if model.inputURL != nil {
+            if !model.items.isEmpty {
                 settingsPanel
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -25,7 +26,7 @@ struct ContentView: View {
         .frame(width: 540)
         .fixedSize(horizontal: true, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor))
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.inputURL != nil)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: !model.items.isEmpty)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isDragOver)
     }
 
@@ -34,10 +35,10 @@ struct ContentView: View {
     @ViewBuilder
     private var dropZone: some View {
         Group {
-            if let url = model.inputURL {
-                videoInfo(url: url)
-            } else {
+            if model.items.isEmpty {
                 emptyDropZone
+            } else {
+                queueList
             }
         }
         .frame(maxWidth: .infinity)
@@ -48,7 +49,7 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: 16)
                         .strokeBorder(
                             isDragOver ? AnyShapeStyle(accentGradient) : AnyShapeStyle(Color.white.opacity(0.1)),
-                            style: model.inputURL == nil
+                            style: model.items.isEmpty
                                 ? StrokeStyle(lineWidth: isDragOver ? 2.5 : 1.5, dash: [10, 6])
                                 : StrokeStyle(lineWidth: 1)
                         )
@@ -75,22 +76,22 @@ struct ContentView: View {
             }
 
             VStack(spacing: 6) {
-                Text("Drop your video here")
+                Text("Drop your videos here")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                Text("or pick a file from folder")
+                Text("or pick files from folder")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
 
             Button {
-                pickFile()
+                pickFiles()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "folder.fill")
                         .font(.system(size: 12))
-                    Text("Choose File")
+                    Text("Choose Files")
                         .font(.system(size: 13, weight: .medium))
                 }
                 .padding(.horizontal, 20)
@@ -107,60 +108,167 @@ struct ContentView: View {
         .padding(.horizontal, 24)
     }
 
-    // MARK: - Video Info
+    // MARK: - Queue
 
-    @ViewBuilder
-    private func videoInfo(url: URL) -> some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(accentGradient.opacity(0.15))
-                    .frame(width: 44, height: 44)
-
-                Image(systemName: "film.fill")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(accentGradient)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(url.lastPathComponent)
-                    .font(.system(size: 14, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                HStack(spacing: 10) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "externaldrive.fill")
-                            .font(.system(size: 9))
-                        Text(model.originalSizeFormatted)
-                    }
-                    if model.duration > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "clock.fill")
-                                .font(.system(size: 9))
-                            Text(formatDuration(model.duration))
-                        }
-                    }
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                pickFile()
-            } label: {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12, weight: .medium))
+    private var queueList: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Queue (\(model.items.count))")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(.ultraThinMaterial))
+                    .textCase(.uppercase)
+                    .tracking(0.5)
+
+                Spacer()
+
+                if model.hasFinishedItems {
+                    Button("Clear finished") { model.clearFinished() }
+                }
+                Button {
+                    pickFiles()
+                } label: {
+                    Label("Add", systemImage: "plus")
+                }
+                .help("Add more videos")
             }
             .buttonStyle(.plain)
-            .help("Choose another file")
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(model.items) { item in
+                        queueRow(item)
+                    }
+                }
+            }
+            .frame(height: min(CGFloat(model.items.count), 4.5) * rowHeight)
         }
-        .padding(16)
+    }
+
+    private func queueRow(_ item: QueueItem) -> some View {
+        HStack(spacing: 12) {
+            statusIcon(item.status)
+                .font(.system(size: 16, weight: .medium))
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.url.lastPathComponent)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(item.url.path)
+
+                if item.status == .compressing {
+                    progressBar(item.progress)
+                } else {
+                    Text(detailText(item))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(detailText(item))
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if item.status == .compressing {
+                Text("\(Int(item.progress * 100))%")
+                    .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
+            }
+            rowControls(item)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: rowHeight)
+    }
+
+    private func progressBar(_ progress: Double) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.06))
+                Capsule()
+                    .fill(accentGradient)
+                    .frame(width: geo.size.width * min(max(progress, 0), 1))
+            }
+        }
+        .frame(height: 6)
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ status: QueueItem.Status) -> some View {
+        switch status {
+        case .waiting:
+            Image(systemName: "film.fill").foregroundStyle(accentGradient)
+        case .compressing:
+            Image(systemName: "bolt.fill").foregroundStyle(accentGradient)
+        case .done:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        case .cancelled:
+            Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func rowControls(_ item: QueueItem) -> some View {
+        switch item.status {
+        case .waiting:
+            Picker("Quality", selection: Binding(
+                get: { item.quality },
+                set: { model.setQuality($0, for: item.id) }
+            )) {
+                ForEach(CompressionQuality.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+        case .compressing:
+            Text(item.quality.label)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .done(let output, _):
+            rowButton("magnifyingglass", help: "Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([output])
+            }
+        case .failed, .cancelled:
+            rowButton("arrow.clockwise", help: "Return to queue") { model.retry(item.id) }
+        }
+
+        rowButton("xmark", help: item.status == .compressing ? "Cancel" : "Remove from list") {
+            model.cancelOrRemove(item.id)
+        }
+    }
+
+    private func rowButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(.ultraThinMaterial))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func detailText(_ item: QueueItem) -> String {
+        switch item.status {
+        case .waiting, .compressing:
+            let size = formatSize(item.originalSize)
+            return item.duration > 0 ? "\(size) · \(formatDuration(item.duration))" : size
+        case .done(let output, let size):
+            return "\(formatSize(item.originalSize)) → \(formatSize(size)) · \(output.lastPathComponent)"
+        case .failed(let message):
+            return message
+        case .cancelled:
+            return "Cancelled"
+        }
     }
 
     // MARK: - Settings
@@ -168,8 +276,15 @@ struct ContentView: View {
     private var settingsPanel: some View {
         VStack(spacing: 20) {
             qualityCards
-            if model.originalSize > 0 {
+            if waitingSize > 0 {
                 sizeComparison
+            } else if model.isEstimating {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Estimating size…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             }
             actionArea
         }
@@ -180,7 +295,7 @@ struct ContentView: View {
 
     private var qualityCards: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Quality")
+            Text("Quality for all waiting")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
@@ -191,6 +306,17 @@ struct ContentView: View {
                     qualityCard(q)
                 }
             }
+
+            Picker("Frame rate, up to", selection: Binding(
+                get: { model.frameRate },
+                set: { model.setFrameRate($0) }
+            )) {
+                ForEach(FrameRateLimit.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .font(.system(size: 12))
+            .disabled(model.isRunning)
+            .help("15 fps is best for screen recordings, 30 or 60 for camera video")
         }
     }
 
@@ -198,8 +324,7 @@ struct ContentView: View {
         let isSelected = model.quality == q
         return Button {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) {
-                model.quality = q
-                model.updateEstimatedSize()
+                model.setQualityForAll(q)
             }
         } label: {
             VStack(spacing: 6) {
@@ -238,7 +363,7 @@ struct ContentView: View {
                     Text("Original")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Text(model.originalSizeFormatted)
+                    Text(formatSize(waitingSize))
                         .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
                 }
 
@@ -248,10 +373,10 @@ struct ContentView: View {
                     Image(systemName: "chevron.right.2")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(accentGradient)
-                    if !model.compressionRatio.isEmpty {
+                    if !savingsText.isEmpty {
                         Text(savingsText)
                             .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(estimateColor)
                     }
                 }
                 .padding(.top, 8)
@@ -259,12 +384,12 @@ struct ContentView: View {
                 Spacer()
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text("Compressed")
+                    Text("Compressed (estimate)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Text(model.estimatedSizeFormatted)
+                    Text("≈ " + formatSize(waitingEstimate))
                         .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.green)
+                        .foregroundStyle(estimateColor)
                 }
             }
 
@@ -281,10 +406,28 @@ struct ContentView: View {
         )
     }
 
+    /// Waiting videos whose output size is known, so both totals cover the same files.
+    private var estimatedItems: [QueueItem] {
+        model.waitingItems.filter { model.estimatedSize(of: $0) != nil }
+    }
+
+    private var waitingSize: Int64 {
+        estimatedItems.reduce(0) { $0 + $1.originalSize }
+    }
+
+    private var waitingEstimate: Int64 {
+        estimatedItems.reduce(0) { $0 + (model.estimatedSize(of: $1) ?? 0) }
+    }
+
+    /// Re-encoding an already well compressed video can make it larger.
+    private var estimateColor: Color {
+        waitingEstimate > waitingSize ? .orange : .green
+    }
+
     private var savingsText: String {
-        guard model.originalSize > 0, model.estimatedSize > 0 else { return "" }
-        let saved = 100 - (Double(model.estimatedSize) / Double(model.originalSize) * 100)
-        return String(format: "-%.0f%%", saved)
+        guard waitingSize > 0, waitingEstimate > 0 else { return "" }
+        let change = Int((Double(waitingEstimate) / Double(waitingSize) * 100 - 100).rounded())
+        return change > 0 ? "+\(change)%" : "\(change)%"
     }
 
     private var savingsBar: some View {
@@ -297,45 +440,43 @@ struct ContentView: View {
                 RoundedRectangle(cornerRadius: 4)
                     .fill(
                         LinearGradient(
-                            colors: [.green, .green.opacity(0.6)],
+                            colors: [estimateColor, estimateColor.opacity(0.6)],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
                     )
                     .frame(width: estimatedRatioWidth(total: geo.size.width), height: 6)
-                    .animation(.spring(response: 0.5, dampingFraction: 0.8), value: model.quality)
+                    .animation(.spring(response: 0.5, dampingFraction: 0.8), value: waitingEstimate)
             }
         }
         .frame(height: 6)
     }
 
     private func estimatedRatioWidth(total: CGFloat) -> CGFloat {
-        guard model.originalSize > 0, model.estimatedSize > 0 else { return total }
-        let ratio = CGFloat(model.estimatedSize) / CGFloat(model.originalSize)
-        return max(total * ratio, 8)
+        guard waitingSize > 0, waitingEstimate > 0 else { return total }
+        let ratio = CGFloat(waitingEstimate) / CGFloat(waitingSize)
+        return min(max(total * ratio, 8), total)
     }
 
     // MARK: - Action
 
     @ViewBuilder
     private var actionArea: some View {
-        if model.isCompressing {
-            compressingView
-        } else {
+        if model.isRunning {
+            stopButton
+        } else if !model.waitingItems.isEmpty {
             compressButton
         }
-
-        statusMessages
     }
 
     private var compressButton: some View {
         Button {
-            model.compress()
+            model.start()
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 14))
-                Text("Compress")
+                Text(model.waitingItems.count > 1 ? "Compress \(model.waitingItems.count) videos" : "Compress")
                     .font(.system(size: 15, weight: .semibold))
             }
             .frame(maxWidth: .infinity)
@@ -349,110 +490,52 @@ struct ContentView: View {
         .keyboardShortcut(.return, modifiers: .command)
     }
 
-    private var compressingView: some View {
-        VStack(spacing: 10) {
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.white.opacity(0.06))
-                    .frame(height: 10)
-
-                GeometryReader { geo in
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(accentGradient)
-                        .frame(width: geo.size.width * model.progress, height: 10)
-                        .animation(.linear(duration: 0.1), value: model.progress)
-                }
-                .frame(height: 10)
-            }
-            .frame(height: 10)
-
-            HStack {
-                Text("\(Int(model.progress * 100))%")
-                    .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.primary)
-
-                Spacer()
-
-                Button {
-                    model.cancel()
-                } label: {
-                    Text("Cancel")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(.ultraThinMaterial))
-                }
-                .buttonStyle(.plain)
-            }
+    private var stopButton: some View {
+        Button {
+            model.stop()
+        } label: {
+            Text("Stop queue")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
         }
-    }
-
-    @ViewBuilder
-    private var statusMessages: some View {
-        if let error = model.errorMessage {
-            HStack(spacing: 8) {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.red)
-                Text(error)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.red.opacity(0.08))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.red.opacity(0.15)))
-            )
-        }
-
-        if let success = model.successMessage {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Text(success)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.green.opacity(0.08))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.green.opacity(0.15)))
-            )
-        }
+        .buttonStyle(.plain)
+        .help("Cancel the current video and keep the rest waiting")
     }
 
     // MARK: - Helpers
 
-    private func pickFile() {
+    private func pickFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .avi]
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.message = "Choose a video to compress"
+        panel.message = "Choose videos to compress"
 
-        if panel.runModal() == .OK, let url = panel.url {
-            model.loadVideo(url: url)
+        if panel.runModal() == .OK {
+            model.add(urls: panel.urls)
         }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+        let videoTypes: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "flv"]
+        for provider in providers {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let data = item as? Data,
+                      let url = URL(dataRepresentation: data, relativeTo: nil),
+                      videoTypes.contains(url.pathExtension.lowercased()) else { return }
 
-            let videoTypes: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "flv"]
-            guard videoTypes.contains(url.pathExtension.lowercased()) else { return }
-
-            Task { @MainActor in
-                model.loadVideo(url: url)
+                Task { @MainActor in
+                    model.add(urls: [url])
+                }
             }
         }
-        return true
+        return !providers.isEmpty
+    }
+
+    private func formatSize(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private func formatDuration(_ seconds: Double) -> String {
